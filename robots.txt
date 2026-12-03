@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://tahashiburrahman.github.io/sitemap.xml

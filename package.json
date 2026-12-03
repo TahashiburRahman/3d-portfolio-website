@@ -1,0 +1,19 @@
+{
+  "name": "tahashibs-developer-village",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A buildless Three.js portfolio; npm is optional development tooling only.",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node --test tests/navigation.test.mjs",
+    "test:static": "node tests/static-assets.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "test:input": "node tests/input-lifecycle.mjs",
+    "sync:content": "node tools/sync-content.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.11.1",
+    "playwright": "1.58.2"
+  }
+}
