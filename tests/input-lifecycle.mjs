@@ -24,6 +24,23 @@ try {
   await page.waitForTimeout(200);
   await page.screenshot({ path: 'assets/images/social-preview.png' });
   await page.setViewportSize({ width: 1366, height: 768 });
+  await check('Scroll direction changes day and night; focused arrow keys zoom', async () => {
+    const nightToggle = page.locator('#night-toggle');
+    if (await nightToggle.getAttribute('aria-pressed') === 'true') await nightToggle.click();
+    assert.equal(await page.evaluate(() => document.elementFromPoint(900, 600)?.id), 'world');
+    await page.mouse.move(900, 600);
+    await page.mouse.wheel(0, 100);
+    await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'true');
+    await page.mouse.wheel(0, -100);
+    await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'false');
+
+    const label = page.locator('.world-label').first();
+    const before = await label.getAttribute('style');
+    await page.locator('#world').focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(250);
+    assert.notEqual(await label.getAttribute('style'), before, 'ArrowUp did not change the camera zoom');
+  });
   await check('A real canvas click raycasts a building and starts its visit', async () => {
     await page.locator('#explore-button').click();
     await page.waitForTimeout(1200);

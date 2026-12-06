@@ -24,7 +24,7 @@ let audio, ui;
 ui = new UI({
   onVisit: id => world ? world.visit(id) : ui.openPanel(id),
   onReset: () => world?.resetCamera(),
-  onNight: value => { night = value; safeStore.set('village-night', String(value)); world?.setNight(value); },
+  onNight: value => { night = value; safeStore.set('village-night', String(value)); world?.setNight(value); audio?.setNight(value); },
   onSound: value => {
     audio ??= new AudioManager();
     audio.setEnabled(value).catch(() => {
@@ -60,27 +60,97 @@ window.addEventListener('focus', syncMotionPreference);
 
 // ── Audio manager: synthesized, local and silent until explicitly enabled ──────
 class AudioManager {
-  constructor() { this.context = null; this.enabled = false; }
+  constructor() { this.context = null; this.enabled = false; this.night = night; this.eventTimer = null; }
   async setEnabled(enabled) {
     this.enabled = enabled;
-    if (!enabled) { if (this.context) await this.context.suspend(); return; }
+    if (!enabled) { this.clearAmbientTimer(); if (this.context) await this.context.suspend(); return; }
     if (!this.context) {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
       if (!AudioContext) throw new Error('Web Audio unavailable');
       this.context = new AudioContext();
-      const ctx = this.context, buffer = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate), data = buffer.getChannelData(0);
-      let brown = 0;
-      for (let i = 0; i < data.length; i++) { brown = (brown + (Math.random() * 2 - 1) * 0.018) / 1.018; data[i] = brown * 3; }
-      const source = ctx.createBufferSource(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
-      source.buffer = buffer; source.loop = true; filter.type = 'lowpass'; filter.frequency.value = 720; gain.gain.value = 0.18;
-      source.connect(filter).connect(gain).connect(ctx.destination); source.start();
-      [196, 293.66, 392].forEach((frequency, i) => {
-        const oscillator = ctx.createOscillator(), volume = ctx.createGain();
-        oscillator.type = 'sine'; oscillator.frequency.value = frequency; volume.gain.value = 0.007 / (i + 1);
-        oscillator.connect(volume).connect(ctx.destination); oscillator.start();
-      });
+      this.createSoundscape();
     }
     await this.context.resume();
+    this.scheduleAmbience(450);
+  }
+  createSoundscape() {
+    const ctx = this.context, master = this.master = ctx.createGain();
+    master.gain.value = 0.6;
+    master.connect(ctx.destination);
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate), data = buffer.getChannelData(0);
+    let brown = 0;
+    for (let i = 0; i < data.length; i++) { brown = (brown + (Math.random() * 2 - 1) * 0.018) / 1.018; data[i] = brown * 3; }
+    const source = ctx.createBufferSource(), lowCut = ctx.createBiquadFilter(), filter = ctx.createBiquadFilter(), gain = ctx.createGain();
+    source.buffer = buffer; source.loop = true;
+    lowCut.type = 'highpass'; lowCut.frequency.value = 110;
+    filter.type = 'lowpass'; filter.frequency.value = 620;
+    gain.gain.value = 0.085;
+    source.connect(lowCut).connect(filter).connect(gain).connect(master); source.start();
+    [196, 293.66, 392].forEach((frequency, i) => {
+      const oscillator = ctx.createOscillator(), volume = ctx.createGain();
+      oscillator.type = 'sine'; oscillator.frequency.value = frequency; volume.gain.value = 0.007 / (i + 1);
+      oscillator.connect(volume).connect(master); oscillator.start();
+    });
+  }
+  setNight(value) {
+    if (this.night === value) return;
+    this.night = value;
+    if (this.enabled) this.scheduleAmbience(350);
+  }
+  clearAmbientTimer() {
+    if (this.eventTimer !== null) clearTimeout(this.eventTimer);
+    this.eventTimer = null;
+  }
+  scheduleAmbience(delay) {
+    this.clearAmbientTimer();
+    if (!this.enabled || this.context?.state !== 'running') return;
+    this.eventTimer = setTimeout(() => {
+      this.eventTimer = null;
+      if (!this.enabled || this.context?.state !== 'running') return;
+      if (this.night) this.playCrickets();
+      else this.playBirdsong();
+      this.scheduleAmbience(this.night ? 1900 + Math.random() * 1700 : 3600 + Math.random() * 3200);
+    }, delay);
+  }
+  playTone(startFrequency, endFrequency, duration, volume, delay = 0) {
+    if (!this.enabled || this.context?.state !== 'running') return;
+    const ctx = this.context, start = ctx.currentTime + delay;
+    const oscillator = ctx.createOscillator(), envelope = ctx.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(startFrequency, start);
+    if (startFrequency !== endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, start + duration * 0.7);
+    envelope.gain.setValueAtTime(0.0001, start);
+    envelope.gain.linearRampToValueAtTime(volume, start + Math.min(0.012, duration / 4));
+    envelope.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    oscillator.connect(envelope).connect(this.master);
+    oscillator.onended = () => { oscillator.disconnect(); envelope.disconnect(); };
+    oscillator.start(start);
+    oscillator.stop(start + duration + 0.02);
+  }
+  playBirdsong() {
+    [[1850, 2550, 0.13], [2250, 2950, 0.11], [2700, 2050, 0.17]].forEach(([from, to, duration], index) => {
+      this.playTone(from, to, duration, 0.009, index * 0.16);
+    });
+  }
+  playCrickets() {
+    for (let chirp = 0; chirp < 3; chirp++) {
+      const pitch = 4400 + Math.random() * 260;
+      this.playTone(pitch, pitch * 0.96, 0.052, 0.012, chirp * 0.085);
+    }
+  }
+  playArrival() {
+    [[659.25, 0, 0.022], [830.61, 0.11, 0.017], [987.77, 0.22, 0.013]].forEach(([frequency, delay, volume]) => {
+      this.playTone(frequency, frequency * 0.995, 0.72, volume, delay);
+    });
+  }
+  async pause() {
+    this.clearAmbientTimer();
+    if (this.context) await this.context.suspend();
+  }
+  async resume() {
+    if (!this.enabled || !this.context) return;
+    await this.context.resume();
+    this.scheduleAmbience(450);
   }
 }
 
@@ -108,7 +178,7 @@ class Village {
     this.T = THREE; this.OrbitControls = OrbitControls;
     this.canvas = document.querySelector('#world');
     this.active = true; this.disposed = false; this.running = false;
-    this.route = []; this.destination = null; this.elapsed = 0; this.nightMix = night ? 1 : 0;
+    this.route = []; this.destination = null; this.elapsed = 0; this.nightMix = night ? 1 : 0; this.nightTarget = this.nightMix;
     this.buildings = []; this.labels = []; this.windowMaterials = []; this.lanternMaterials = [];
     this.animated = []; this.frame = 0; this.fpsSamples = [];
     this.resourceGeometries = new Set(); this.resourceMaterials = new Set(); this.resourceTextures = new Set();
@@ -358,8 +428,16 @@ class Village {
   sign(parent, text, x, y, z, width = 1.8, color = '#f2e5c6', bg = '#4c5f45') {
     const T = this.T, canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 128;
     const ctx = canvas.getContext('2d'); ctx.fillStyle = bg; ctx.fillRect(0, 0, 512, 128);
-    ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.strokeRect(11, 11, 490, 106);
-    ctx.fillStyle = color; ctx.font = '600 32px Georgia, serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, 256, 67, 464);
+    ctx.strokeStyle = color; ctx.lineWidth = 5; ctx.strokeRect(9, 9, 494, 110);
+    ctx.strokeStyle = 'rgba(20,35,27,.8)'; ctx.lineWidth = 2; ctx.strokeRect(17, 17, 478, 94);
+    ctx.fillStyle = color; ctx.font = '700 36px Manrope, Inter, Arial, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const lines = text.split(' / ');
+    if (lines.length > 1) {
+      ctx.fillText(lines[0], 256, 48, 464);
+      ctx.fillText(lines.slice(1).join(' '), 256, 84, 464);
+    } else {
+      ctx.fillText(text, 256, 66, 464);
+    }
     const texture = new T.CanvasTexture(canvas); texture.colorSpace = T.SRGBColorSpace; texture.anisotropy = 4; this.resourceTextures.add(texture);
     const material = new T.MeshStandardMaterial({ map: texture, roughness: 0.9 }); this.resourceMaterials.add(material);
     this.box(parent, this.m.woodDark, x, y, z, width + 0.08, width / 4 + 0.07, 0.12);
@@ -653,11 +731,44 @@ class Village {
       dummy.position.set(x, 0.1, z); dummy.scale.setScalar(0.5 + this.random() * 0.8); dummy.rotation.set(0, this.random() * 6, (this.random() - 0.5) * 0.4); dummy.updateMatrix(); grass.setMatrixAt(i, dummy.matrix);
     }
     this.scene.add(grass); grass.receiveShadow = true;
-    // Muted silhouettes keep the view atmospheric without hiding the architecture.
-    for (let i = 0; i < 9; i++) {
-      const x = -17 + i * 4, z = -18 - this.random() * 3, height = 2 + this.random() * 2.4;
-      const mountain = this.mesh(this.scenery, this.geo.cone, i % 2 ? this.mat('#c1cbb7') : this.mat('#ccd3c3'), x, height / 2 - 1.8, z, [4 + this.random(), height, 3.5]);
-      mountain.rotation.y = this.random(); mountain.castShadow = false;
+    const distantColors = ['#9eafba', '#a8b8bb', '#a1b3bb'].map(color => this.mat(color));
+    const nearColors = ['#aebba9', '#b7c1ad', '#a5b5ad'].map(color => this.mat(color));
+    const snow = this.mat('#e4e8df');
+    const addPeak = (x, z, height, width, depth, material, snowCap) => {
+      const base = -2.6;
+      const skewX = (this.random() - 0.5) * 0.24, skewZ = (this.random() - 0.5) * 0.24;
+      const geometry = this.geo.cone.clone(), vertices = geometry.getAttribute('position');
+      for (let i = 0; i < vertices.count; i++) {
+        if (vertices.getY(i) > 0.49) vertices.setXYZ(i, vertices.getX(i) + skewX, vertices.getY(i), vertices.getZ(i) + skewZ);
+      }
+      geometry.computeVertexNormals();
+      const rotationY = this.random() * 0.6 - 0.3;
+      const offsetX = width * skewX * Math.cos(rotationY) + depth * skewZ * Math.sin(rotationY);
+      const offsetZ = -width * skewX * Math.sin(rotationY) + depth * skewZ * Math.cos(rotationY);
+      const mountain = this.mesh(this.scenery, this.geometry(geometry), material, x, base + height / 2, z, [width, height, depth]);
+      mountain.rotation.y = rotationY;
+      mountain.castShadow = false; mountain.receiveShadow = false;
+      if (snowCap) {
+        const capHeight = height * 0.25;
+        const cap = this.mesh(this.scenery, this.geo.cone, snow, x + offsetX, base + height - capHeight / 2 + 0.025, z + offsetZ, [width * 0.31, capHeight, depth * 0.31]);
+        cap.rotation.y = mountain.rotation.y; cap.castShadow = false; cap.receiveShadow = false;
+      }
+    };
+    const distantPeaks = [
+      [-25.5,-28.8,4.4,5.8,4.4],[-20.4,-29.4,6.7,6.1,4.8],[-12.2,-27.9,3.8,4.2,4.1],
+      [-9.6,-30.2,7.2,6,4.7],[-1.8,-28.6,4.8,5.3,4.4],[2.6,-30.1,5.8,5.1,4.9],
+      [11.5,-28.3,3.7,4.8,4.2],[15.8,-29.7,6.9,6.2,4.7],[25,-28.5,4.1,5.4,4.3],
+    ];
+    for (const [x, z, height, width, depth] of distantPeaks) {
+      addPeak(x, z, height, width, depth, distantColors[Math.floor(this.random() * distantColors.length)], height > 5.6);
+    }
+    const nearPeaks = [
+      [-24.5,-21.4,2.4,4.5,3.4],[-19.8,-22.1,4.3,5,3.8],[-11.2,-20.3,2.5,4,3.4],
+      [-7.8,-21.8,3.1,5.5,3.6],[-0.5,-20.5,4.5,4,3.6],[4.1,-22,2.6,4.6,3.2],
+      [13.2,-20.7,4.2,4.8,3.8],[15.6,-21.9,2.7,4.1,3.5],[24.4,-20.6,4,5.2,3.5],
+    ];
+    for (const [x, z, height, width, depth] of nearPeaks) {
+      addPeak(x, z, height, width, depth, nearColors[Math.floor(this.random() * nearColors.length)], height > 3.6);
     }
   }
   makeCat(g, x, y, z) {
@@ -734,19 +845,117 @@ class Village {
     for (let i = 0; i < 5; i++) this.sphere(this.smoke, smokeMat, 0, 0, 0, 0.2);
   }
   makeSky() {
+    const T = this.T;
+    this.skyGeometry = this.geometry(new T.SphereGeometry(88, 32, 24));
+    const skyPosition = this.skyGeometry.getAttribute('position'), skyColors = new Float32Array(skyPosition.count * 3);
+    this.skyHeights = new Float32Array(skyPosition.count);
+    for (let i = 0; i < skyPosition.count; i++) this.skyHeights[i] = skyPosition.getY(i) / 88;
+    this.skyColorAttribute = new T.BufferAttribute(skyColors, 3);
+    this.skyGeometry.setAttribute('color', this.skyColorAttribute);
+    const skyMaterial = new T.MeshBasicMaterial({ vertexColors: true, side: T.BackSide, depthWrite: false, fog: false });
+    this.resourceMaterials.add(skyMaterial);
+    this.skyDome = new T.Mesh(this.skyGeometry, skyMaterial);
+    this.skyDome.renderOrder = -10; this.skyDome.frustumCulled = false;
+    this.scene.add(this.skyDome);
+    this.dayHorizon = new T.Color('#f3e7d2'); this.nightHorizon = new T.Color('#31475a');
+    this.dayZenith = new T.Color('#a9c8d8'); this.nightZenith = new T.Color('#111d30');
+    this.skyHorizon = new T.Color(); this.skyZenith = new T.Color(); this.skyVertexColor = new T.Color();
+
     this.clouds = this.group(this.scene);
-    const cloud = this.mat('#f5f1e2', { transparent: true, opacity: 0.72, roughness: 1 });
-    for (const [x, y, z, scale] of [[-17, 7, -14, 0.7], [0, 8, -15, 0.8], [15, 7, -10, 0.7]]) {
+    const cloud = this.cloudMaterial = this.mat('#f5f1e2', { transparent: true, opacity: 0.72, roughness: 1 });
+    for (const [x, y, z, scale] of [[-17, 7, -14, 0.7], [0, 8, -15, 0.8], [15, 7, -10, 0.7], [-8, 6, -19, 0.55], [9, 9, -21, 0.6]]) {
       const g = this.group(this.clouds, x, y, z); g.scale.setScalar(scale);
       for (let i = 0; i < 4; i++) this.sphere(g, cloud, i * 0.8, Math.sin(i * 1.6) * 0.3, 0, 0.8, [1.2, 0.65, 0.8]);
     }
-    this.moon = this.sphere(this.scene, new this.T.MeshBasicMaterial({ color: '#e4e6c8', transparent: true, opacity: 0 }), -11, 13, -22, 0.9);
-    this.resourceMaterials.add(this.moon.material); this.moon.castShadow = false;
+    this.makeBirds();
+    this.sunModel = this.group(this.scene);
+    this.daySunPosition = new T.Vector3(4, 3, -18);
+    this.nightSunPosition = new T.Vector3(10, -3, -14);
+    this.dayMoonPosition = new T.Vector3(-11, -3, -16);
+    this.nightMoonPosition = new T.Vector3(5, 7, -18);
+    this.sunMaterials = [];
+    const sunDisk = new T.Mesh(new T.SphereGeometry(1.05, 20, 16), new T.MeshBasicMaterial({ color: '#ffd783', transparent: true, opacity: 1, depthWrite: false }));
+    this.sunMaterials.push(sunDisk.material); this.resourceGeometries.add(sunDisk.geometry); this.resourceMaterials.add(sunDisk.material);
+    this.sunModel.add(sunDisk);
+    const sunGlow = new T.Mesh(new T.SphereGeometry(1.45, 16, 12), new T.MeshBasicMaterial({ color: '#ffc876', transparent: true, opacity: 0.2, depthWrite: false }));
+    this.sunMaterials.push(sunGlow.material); this.resourceGeometries.add(sunGlow.geometry); this.resourceMaterials.add(sunGlow.material);
+    this.sunModel.add(sunGlow);
+    const sunRayMaterial = new T.MeshBasicMaterial({ color: '#f5ad58', transparent: true, opacity: 0.85, depthWrite: false });
+    this.sunMaterials.push(sunRayMaterial); this.resourceMaterials.add(sunRayMaterial);
+    const rayGeometry = this.geometry(new T.ConeGeometry(0.12, 0.42, 7));
+    for (let i = 0; i < 8; i++) {
+      const angle = i * Math.PI / 4, ray = new T.Mesh(rayGeometry, sunRayMaterial);
+      ray.position.set(Math.sin(angle) * 1.55, Math.cos(angle) * 1.55, 0);
+      ray.rotation.z = angle;
+      this.sunModel.add(ray);
+    }
+
+    this.moonModel = this.group(this.scene);
+    this.moonMaterials = [];
+    const moonSurface = new T.MeshStandardMaterial({ color: '#e4e6d9', emissive: '#7d8ba0', emissiveIntensity: 0.5, roughness: 0.92, transparent: true, opacity: 0, depthWrite: false });
+    this.moonMaterials.push(moonSurface); this.resourceMaterials.add(moonSurface);
+    const moonDisk = new T.Mesh(new T.SphereGeometry(0.95, 20, 16), moonSurface);
+    this.resourceGeometries.add(moonDisk.geometry); this.moonModel.add(moonDisk);
+    const craterMaterial = new T.MeshBasicMaterial({ color: '#b8c0b9', transparent: true, opacity: 0, depthWrite: false });
+    this.moonMaterials.push(craterMaterial); this.resourceMaterials.add(craterMaterial);
+    for (const [x, y, radius] of [[-0.32, 0.26, 0.19], [0.28, 0.38, 0.13], [0.25, -0.22, 0.22], [-0.38, -0.3, 0.1]]) {
+      const crater = new T.Mesh(new T.SphereGeometry(radius, 10, 8), craterMaterial);
+      crater.position.set(x, y, Math.sqrt(0.95 * 0.95 - x * x - y * y) + 0.015);
+      crater.scale.z = 0.14;
+      this.resourceGeometries.add(crater.geometry); this.moonModel.add(crater);
+    }
+    this.setCelestialPositions(this.nightMix);
     const positions = [];
     for (let i = 0; i < 100; i++) positions.push((this.random() - 0.5) * 75, 9 + this.random() * 18, -15 - this.random() * 22);
     const starGeo = this.geometry(new this.T.BufferGeometry()); starGeo.setAttribute('position', new this.T.Float32BufferAttribute(positions, 3));
     const starMat = new this.T.PointsMaterial({ color: '#d7e1ec', size: 0.1, transparent: true, opacity: 0, depthWrite: false }); this.resourceMaterials.add(starMat);
     this.stars = new this.T.Points(starGeo, starMat); this.scene.add(this.stars);
+    this.updateSkyGradient(this.nightMix);
+    this.updateBirds(0);
+  }
+  updateSkyGradient(nightMix) {
+    const horizon = this.skyHorizon.copy(this.dayHorizon).lerp(this.nightHorizon, nightMix);
+    const zenith = this.skyZenith.copy(this.dayZenith).lerp(this.nightZenith, nightMix);
+    for (let i = 0; i < this.skyHeights.length; i++) {
+      const height = Math.max(0, Math.min(1, (this.skyHeights[i] + 0.2) / 0.95));
+      const blend = height * height * (3 - 2 * height);
+      this.skyVertexColor.copy(horizon).lerp(zenith, blend);
+      this.skyColorAttribute.setXYZ(i, this.skyVertexColor.r, this.skyVertexColor.g, this.skyVertexColor.b);
+    }
+    this.skyColorAttribute.needsUpdate = true;
+  }
+  makeBirds() {
+    const T = this.T;
+    this.birdMaterial = new T.MeshBasicMaterial({ color: '#3e5352', side: T.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false });
+    this.resourceMaterials.add(this.birdMaterial);
+    const wingGeometry = this.geometry(new T.BufferGeometry());
+    wingGeometry.setAttribute('position', new T.Float32BufferAttribute([0, 0, 0, 0.62, 0.14, 0, 0.18, -0.045, 0.045], 3));
+    wingGeometry.computeVertexNormals();
+    const bodyGeometry = this.geometry(new T.SphereGeometry(0.085, 8, 6));
+    this.birds = [];
+    for (let i = 0; i < 5; i++) {
+      const group = this.group(this.scene), body = new T.Mesh(bodyGeometry, this.birdMaterial);
+      body.scale.set(1, 0.55, 0.7); body.castShadow = false; body.receiveShadow = false; group.add(body);
+      const wings = [];
+      for (const side of [-1, 1]) {
+        const pivot = this.group(group, side * 0.035, 0, 0);
+        pivot.scale.x = side;
+        const wing = new T.Mesh(wingGeometry, this.birdMaterial);
+        wing.castShadow = false; wing.receiveShadow = false; pivot.add(wing); wings.push(pivot);
+      }
+      this.birds.push({ group, wings, phase: i * 1.7, offset: i * 1.55 });
+    }
+  }
+  updateBirds(time) {
+    const nightFade = Math.max(0, Math.min(1, (this.nightMix - 0.48) / 0.32));
+    this.birdMaterial.opacity = 0.9 * (1 - nightFade * nightFade * (3 - 2 * nightFade));
+    for (const bird of this.birds) {
+      const flight = (time * 0.95 + bird.offset) % 30;
+      bird.group.position.set(-16 + flight, 6.2 + Math.sin(time * 1.1 + bird.phase) * 0.45, -13 + Math.sin(time * 0.34 + bird.phase) * 1.1);
+      bird.group.rotation.y = Math.sin(time * 0.52 + bird.phase) * 0.1;
+      const flap = Math.sin(time * 9 + bird.phase) * 0.42;
+      bird.wings[0].rotation.z = -flap; bird.wings[1].rotation.z = flap;
+    }
   }
 
   /** Merge static primitives by material, retaining each building's raycast identity. */
@@ -802,6 +1011,7 @@ class Village {
     if (!this.destination) return;
     const node = NAV_NODES[DESTINATIONS[this.destination]];
     this.character.position.set(node[0], 0.15, node[1]); this.route = [];
+    audio?.playArrival();
     this.renderer.shadowMap.needsUpdate = true;
     this.waveUntil = this.elapsed + 1.1; this.character.rotation.y = Math.PI;
     this.updateRouteLine(); this.updateMap(); ui.setJourney(this.destination, false); ui.openPanel(this.destination);
@@ -888,6 +1098,11 @@ class Village {
   }
   applyLighting() {
     const T = this.T, t = this.nightMix;
+    this.setCelestialPositions(t);
+    this.updateSkyGradient(t);
+    this.cloudMaterial.color.set('#f5f1e2').lerp(new T.Color('#77879a'), t);
+    this.cloudMaterial.opacity = 0.72 - t * 0.18;
+    this.updateBirds(this.elapsed);
     this.scene.background.set('#e9ede3').lerp(new T.Color('#101e2b'), t);
     this.floorMaterial.color.set('#e5e9df').lerp(new T.Color('#142936'), t);
     this.scene.fog.color.copy(this.scene.background);
@@ -895,20 +1110,51 @@ class Village {
     this.hemi.groundColor.set('#8c8862').lerp(new T.Color('#263e3c'), t);
     this.hemi.intensity = 2.4 - t * 1.78; this.sun.intensity = 3.3 - t * 2.65;
     this.sun.color.set('#fff0d0').lerp(new T.Color('#b4c9ea'), t);
+    this.sun.position.copy(this.sunModel.position);
     this.fill.intensity = 0.65 - t * 0.25;
+    this.fill.position.copy(this.moonModel.position);
     this.renderer.toneMappingExposure = 1.22 - t * 0.18;
     for (const material of this.windowMaterials) material.emissiveIntensity = 0.1 + t * 2.5;
     for (const material of this.lanternMaterials) material.emissiveIntensity = 0.35 + t * 3;
     this.fireflies.material.opacity = 0.13 + t * 0.72;
-    this.stars.material.opacity = t * 0.9; this.moon.material.opacity = t;
+    this.stars.material.opacity = t * 0.9;
     for (const light of this.nightLights) light.intensity = t * 7;
     this.clouds.visible = t < 0.94;
+  }
+  setCelestialPositions(nightMix) {
+    const T = this.T, t = Math.max(0, Math.min(1, nightMix));
+    const fade = (start, end, value) => {
+      const x = Math.max(0, Math.min(1, (value - start) / (end - start)));
+      return x * x * (3 - 2 * x);
+    };
+    const sunFade = 1 - fade(0.32, 0.72, t), moonFade = fade(0.28, 0.68, t);
+    this.sunModel.position.lerpVectors(this.daySunPosition, this.nightSunPosition, t);
+    this.moonModel.position.lerpVectors(this.dayMoonPosition, this.nightMoonPosition, t);
+    this.sunMaterials.forEach(material => { material.opacity = sunFade * (material === this.sunMaterials[1] ? 0.2 : 1); });
+    this.moonMaterials.forEach(material => { material.opacity = moonFade; });
+    this.sunModel.visible = sunFade > 0.001;
+    this.moonModel.visible = moonFade > 0.001;
   }
 
   // ── Performance management / lifecycle ───────────────────────────────────────
   bindEvents() {
     this.abort = new AbortController(); const options = { signal: this.abort.signal };
     window.addEventListener('resize', () => this.resize(), options);
+    this.canvas.parentElement.addEventListener('wheel', event => {
+      if (!this.active || ui.dialog?.open) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.deltaY) return;
+      const nextNight = event.deltaY > 0;
+      if (nextNight !== Boolean(this.nightTarget)) ui.call('onNight', nextNight);
+    }, { ...options, capture: true });
+    this.canvas.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      const direction = event.key === 'ArrowUp' ? 1 : -1;
+      const zoom = Math.min(this.controls.maxZoom, Math.max(this.controls.minZoom, this.camera.zoom * (direction > 0 ? 1.15 : 1 / 1.15)));
+      this.tween(this.camera, { zoom }, 0.18);
+    }, options);
     this.activePointers = new Set();
     this.canvas.addEventListener('pointerdown', event => {
       this.activePointers.add(event.pointerId);
@@ -934,8 +1180,16 @@ class Village {
     }, options);
     document.addEventListener('visibilitychange', () => {
       syncMotionPreference();
-      if (document.hidden) { this.stopLoop(); audio?.context?.suspend(); }
-      else { if (this.active) this.startLoop(); if (audio?.enabled) audio.context?.resume(); }
+      if (document.hidden) {
+        this.stopLoop();
+        audio?.pause().catch(error => console.warn('Ambient audio could not pause:', error.message));
+      } else {
+        if (this.active) this.startLoop();
+        audio?.resume().catch(error => {
+          console.warn('Ambient audio could not resume:', error.message);
+          if (audio?.enabled) ui.notice('Ambient sound could not resume. Turn it off and on to try again.');
+        });
+      }
     }, options);
     this.canvas.addEventListener('webglcontextlost', event => {
       event.preventDefault(); this.setActive(false); this.uiDisabled = true; standard = true;
@@ -979,6 +1233,7 @@ class Village {
     }
     if (moving) {
       this.clouds.position.x = Math.sin(this.elapsed * 0.035) * 1.6;
+      this.updateBirds(this.elapsed);
       this.flag.rotation.y = Math.sin(this.elapsed * 2.1) * 0.2;
       for (const ripple of this.ripples.children) { ripple.position.z = ((ripple.userData.startZ + this.elapsed * 0.16 + 13) % 26) - 13; ripple.position.x = this.riverX(ripple.position.z) + Math.sin(ripple.id) * 0.55; }
       this.ducks.position.z = 6 + Math.sin(this.elapsed * 0.2) * 1.8; this.ducks.rotation.y = Math.sin(this.elapsed * 0.2) * 0.4;
@@ -989,11 +1244,36 @@ class Village {
       });
     }
     const screen = new this.T.Vector3();
+    const placedLabels = [];
+    const compactLayout = innerWidth <= 600;
+    if (compactLayout) {
+      const intro = document.querySelector('.intro');
+      if (intro && Number(getComputedStyle(intro).opacity) > 0.05) {
+        const bounds = intro.getBoundingClientRect();
+        placedLabels.push({ left: bounds.left - 24, right: bounds.right + 24, top: bounds.top - 20, bottom: bounds.bottom + 22 });
+      }
+    }
     for (const label of this.labels) {
       screen.copy(label.point).project(this.camera);
       const x = (screen.x * 0.5 + 0.5) * innerWidth, y = (-screen.y * 0.5 + 0.5) * innerHeight;
-      label.element.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -100%)`;
-      label.element.hidden = screen.z > 1 || x < 20 || x > innerWidth - 20 || y < 95 || y > innerHeight - 65;
+      const hidden = screen.z > 1 || x < 20 || x > innerWidth - 20 || y < 95 || y > innerHeight - 65;
+      label.element.hidden = hidden;
+      let offsetY = 0;
+      if (compactLayout && !hidden) {
+        const width = label.element.offsetWidth, height = label.element.offsetHeight;
+        const candidates = [0];
+        for (let distance = height + 8; distance < innerHeight; distance += height + 8) candidates.push(-distance, distance);
+        for (const offset of candidates) {
+          const box = { left: x - width / 2, right: x + width / 2, top: y + offset - height, bottom: y + offset };
+          if (box.top < 95 || box.bottom > innerHeight - 65) continue;
+          if (placedLabels.every(other => box.right + 4 <= other.left || box.left >= other.right + 4 || box.bottom + 4 <= other.top || box.top >= other.bottom + 4)) {
+            offsetY = offset;
+            placedLabels.push(box);
+            break;
+          }
+        }
+      }
+      label.element.style.transform = `translate(${Math.round(x)}px, ${Math.round(y + offsetY)}px) translate(-50%, -100%)`;
     }
     if (this.route.length || this.frame % 4 === 0) this.updateMap();
     // Adapt resolution only after a sustained slow interval; never claim unmeasured FPS.

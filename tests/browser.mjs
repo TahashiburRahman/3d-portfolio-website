@@ -72,6 +72,93 @@ await check('Initial scene and real loader complete', async () => {
   await page.setViewportSize({ width: 1366, height: 768 });
 });
 
+await check('Intro heading fits a translucent blurred panel at compact desktop widths', async () => {
+  await page.setViewportSize({ width: 965, height: 690 });
+  const intro = page.locator('#intro');
+  const metrics = await intro.evaluate(element => {
+    const heading = element.querySelector('h1'), panel = getComputedStyle(element, '::before');
+    return {
+      headingWidth: heading.clientWidth,
+      headingScrollWidth: heading.scrollWidth,
+      backgroundAlpha: parseFloat(panel.backgroundColor.slice(panel.backgroundColor.lastIndexOf(',') + 1)),
+      backdropFilter: panel.backdropFilter,
+    };
+  });
+  assert.ok(metrics.headingScrollWidth <= metrics.headingWidth, 'Intro heading overflows its panel');
+  assert.ok(metrics.backgroundAlpha < 0.7, `Panel is too opaque: ${metrics.backgroundAlpha}`);
+  assert.match(metrics.backdropFilter, /blur\(18px\)/);
+  await page.screenshot({ path: 'test-results/intro-fit-965.png' });
+  const nightToggle = page.locator('#night-toggle');
+  if (await nightToggle.getAttribute('aria-pressed') === 'true') await nightToggle.click();
+  await nightToggle.click();
+  await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'true');
+  const nightPanel = await intro.evaluate(element => {
+    const style = getComputedStyle(element, '::before');
+    return { alpha: parseFloat(style.backgroundColor.slice(style.backgroundColor.lastIndexOf(',') + 1)), blur: style.backdropFilter };
+  });
+  assert.ok(nightPanel.alpha < 0.55, `Night panel is too opaque: ${nightPanel.alpha}`);
+  assert.match(nightPanel.blur, /blur\(18px\)/);
+  await page.screenshot({ path: 'test-results/intro-fit-965-night.png' });
+  await nightToggle.click();
+  await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'false');
+  for (const width of [768, 390]) {
+    await page.setViewportSize({ width, height: width < 600 ? 844 : 1024 });
+    const headingWidths = await intro.locator('h1').evaluate(element => ({ content: element.clientWidth, text: element.scrollWidth }));
+    assert.ok(headingWidths.text <= headingWidths.content, `Intro heading overflows at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1366, height: 768 });
+});
+
+await check('Scene labels use loaded fonts, readable sizing, and visible borders', async () => {
+  await page.evaluate(() => document.fonts.load('700 16px Manrope'));
+  const label = page.locator('.world-label').first();
+  const desktop = await label.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { fontFamily: style.fontFamily, fontSize: parseFloat(style.fontSize), borderStyle: style.borderTopStyle, borderWidth: parseFloat(style.borderTopWidth), color: style.color, backgroundColor: style.backgroundColor };
+  });
+  assert.match(desktop.fontFamily, /Manrope/);
+  assert.ok(desktop.fontSize >= 11);
+  assert.equal(desktop.borderStyle, 'solid');
+  assert.ok(desktop.borderWidth >= 1);
+  const nightToggle = page.locator('#night-toggle');
+  if (await nightToggle.getAttribute('aria-pressed') === 'true') await nightToggle.click();
+  await nightToggle.click();
+  await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'true');
+  const night = await label.evaluate(element => {
+    const style = getComputedStyle(element);
+    return { color: style.color, backgroundColor: style.backgroundColor };
+  });
+  assert.notEqual(night.backgroundColor, desktop.backgroundColor);
+  assert.notEqual(night.color, desktop.color);
+  await nightToggle.click();
+  await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'false');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(100);
+  const mobileSize = await label.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+  assert.ok(mobileSize >= 9.5, `Mobile label font was ${mobileSize}px`);
+  const overlaps = await page.locator('.world-label:visible').evaluateAll(elements => {
+    const boxes = elements.map(element => element.getBoundingClientRect());
+    const result = [];
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      if (boxes[i].left < boxes[j].right && boxes[i].right > boxes[j].left && boxes[i].top < boxes[j].bottom && boxes[i].bottom > boxes[j].top) result.push([i, j]);
+    }
+    return result;
+  });
+  assert.deepEqual(overlaps, [], 'Mobile destination labels overlap');
+  const introOverlaps = await page.locator('.world-label:visible').evaluateAll(elements => {
+    const intro = document.querySelector('.intro');
+    if (Number(getComputedStyle(intro).opacity) <= 0.05) return [];
+    const bounds = intro.getBoundingClientRect();
+    const panel = { left: bounds.left - 24, right: bounds.right + 24, top: bounds.top - 20, bottom: bounds.bottom + 22 };
+    return elements.filter(element => {
+      const box = element.getBoundingClientRect();
+      return box.left < panel.right && box.right > panel.left && box.top < panel.bottom && box.bottom > panel.top;
+    }).map(element => element.dataset.destination);
+  });
+  assert.deepEqual(introOverlaps, [], 'Mobile destination labels overlap the intro panel');
+  await page.setViewportSize({ width: 1366, height: 768 });
+});
+
 await check('All eight destination panels and Escape focus recovery', async () => {
   await page.locator('#explore-button').click();
   for (const id of ['about', 'skills', 'projects', 'experience', 'education', 'lab', 'services', 'contact']) {
@@ -144,15 +231,38 @@ await check('Day/night lighting control and preference persistence', async () =>
   await page.locator('#night-toggle').click();
 });
 
-await check('Ambient audio is opt-in and can be stopped', async () => {
+await check('Opt-in ambient audio changes from daytime birds to nighttime crickets', async () => {
   assert.equal(await page.locator('#sound-toggle').getAttribute('aria-pressed'), 'false');
+  await page.evaluate(() => {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const originalCreateOscillator = AudioContext.prototype.createOscillator;
+    window.__startedAudioFrequencies = [];
+    AudioContext.prototype.createOscillator = function () {
+      const oscillator = originalCreateOscillator.call(this);
+      const originalSetFrequency = oscillator.frequency.setValueAtTime.bind(oscillator.frequency);
+      oscillator.frequency.setValueAtTime = (frequency, ...args) => {
+        oscillator.__testFrequency = frequency;
+        return originalSetFrequency(frequency, ...args);
+      };
+      const originalStart = oscillator.start.bind(oscillator);
+      oscillator.start = (...args) => {
+        window.__startedAudioFrequencies.push(oscillator.__testFrequency ?? oscillator.frequency.value);
+        return originalStart(...args);
+      };
+      return oscillator;
+    };
+  });
   await page.locator('#sound-toggle').click();
   assert.equal(await page.locator('#sound-toggle').getAttribute('aria-pressed'), 'true');
+  await page.locator('#night-toggle').click();
+  await page.waitForFunction(() => window.__startedAudioFrequencies.some(frequency => frequency > 4000), null, { timeout: 5000 });
+  await page.locator('#night-toggle').click();
+  await page.waitForFunction(() => window.__startedAudioFrequencies.some(frequency => frequency >= 1800 && frequency < 3500), null, { timeout: 5000 });
   await page.locator('#sound-toggle').click();
   assert.equal(await page.locator('#sound-toggle').getAttribute('aria-pressed'), 'false');
 });
 
-await check('Camera drag, wheel zoom, and reset stay functional', async () => {
+await check('Camera drag, scroll lighting, arrow zoom, and reset stay functional', async () => {
   const initial = await page.locator('#world-labels').innerHTML();
   await page.mouse.move(900, 420);
   await page.mouse.down();
@@ -161,14 +271,28 @@ await check('Camera drag, wheel zoom, and reset stay functional', async () => {
   await page.waitForTimeout(300);
   assert.notEqual(await page.locator('#world-labels').innerHTML(), initial);
   assert.ok(!await page.locator('#portfolio-panel').isVisible(), 'Dragging opened a building');
-  await page.mouse.wheel(0, -300);
+  const nightToggle = page.locator('#night-toggle');
+  if (await nightToggle.getAttribute('aria-pressed') === 'true') await nightToggle.click();
+  const label = page.locator('.world-label').first();
+  const before = await label.getAttribute('style');
+  await page.locator('#world').focus();
+  await page.keyboard.press('ArrowUp');
+  await page.waitForTimeout(250);
+  assert.notEqual(await label.getAttribute('style'), before, 'ArrowUp did not zoom the camera');
+  await page.mouse.move(900, 420);
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'true');
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(() => document.querySelector('#night-toggle').getAttribute('aria-pressed') === 'false');
   await page.locator('#reset-camera').click();
 });
 
-await check('Mini-map opens and displays interactive destinations', async () => {
+await check('Expanded mini-map shows named areas and interactive destinations', async () => {
   await page.locator('#map-toggle').click();
   assert.ok(await page.locator('#mini-map').isVisible());
+  assert.match(await page.locator('#map-regions').textContent(), /PINE RIDGE.*WOODLAND.*MEADOW.*RIVER GARDEN/);
   assert.ok(await page.locator('#map-buildings').locator('a,button,[role="button"]').count() >= 8);
+  await page.screenshot({ path: 'test-results/expanded-map.png' });
   await page.locator('#map-buildings [data-destination="education"]').click();
   if (await page.locator('#skip-walk').isVisible()) await page.locator('#skip-walk').click({ timeout: 1500 }).catch(() => {});
   await page.locator('#portfolio-panel').waitFor({ state: 'visible', timeout: 15000 });
@@ -247,6 +371,8 @@ await check('Standard portfolio has all essential sections', async () => {
   assert.ok(await page.locator('#standard-content').isVisible());
   for (const id of ['about', 'skills', 'projects', 'experience', 'education', 'lab', 'services', 'contact']) assert.ok(await page.locator(`#${id}`).isVisible(), `${id} unavailable`);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.locator('.main-nav [data-visit="projects"]').click();
+  await page.waitForFunction(() => document.querySelector('.main-nav [data-visit="projects"]').getAttribute('aria-current') === 'location');
   await page.screenshot({ path: 'test-results/standard-portfolio.png', fullPage: true });
 });
 

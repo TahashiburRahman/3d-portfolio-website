@@ -84,7 +84,27 @@ export class UI {
   call(name, ...args) { return this.callbacks[name]?.(...args); }
 
   renderStandard() {
-    $('#standard-content').innerHTML = renderStandardContent();
+    const content = $('#standard-content');
+    content.innerHTML = renderStandardContent();
+    this.standardObserver?.disconnect();
+    if (!('IntersectionObserver' in window)) return;
+    this.standardObserver = new IntersectionObserver(entries => {
+      const visible = entries.filter(entry => entry.isIntersecting);
+      if (!visible.length) return;
+      const center = window.innerHeight * 0.4;
+      const current = visible.sort((a, b) => Math.abs(a.boundingClientRect.top - center) - Math.abs(b.boundingClientRect.top - center))[0].target;
+      this.setStandardNavActive(current.classList.contains('standard-hero') ? 'explore' : current.id);
+    }, { rootMargin: '-40% 0px -50% 0px' });
+    $$('.standard-hero,.standard-section', content).forEach(section => this.standardObserver.observe(section));
+  }
+
+  setStandardNavActive(id) {
+    $$('.main-nav a').forEach(link => {
+      const active = id === 'explore' ? link.hasAttribute('data-explore') : link.dataset.visit === id;
+      link.classList.toggle('active', active);
+      if (active) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
   }
 
   bind() {
@@ -139,7 +159,7 @@ export class UI {
     $('#sound-toggle').addEventListener('click',()=>{
       this.sound=!this.sound;
       $('#sound-toggle').setAttribute('aria-pressed',String(this.sound));
-      $('#sound-toggle').setAttribute('aria-label',this.sound?'Mute ambient sound':'Turn on ambient sound');
+      $('#sound-toggle').setAttribute('aria-label',this.sound?'Mute village sounds':'Turn on village sounds');
       $('#sound-toggle').innerHTML=this.sound?'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-5 4H3v6h3l5 4V5Zm5 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>':'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 5-5 4H3v6h3l5 4V5Zm5 4 5 6m0-6-5 6"/></svg>';
       this.call('onSound',this.sound);
     });
@@ -222,6 +242,7 @@ export class UI {
     if(updateHash)this.modePreference=standard;
     this.standard=standard;
     document.body.classList.toggle('standard-mode',standard);
+    this.setStandardNavActive('explore');
     if(standard) {
       this.closePanel(false);
       $('#loader').hidden=true;
@@ -316,6 +337,7 @@ export class UI {
     const namespace='http://www.w3.org/2000/svg';
     const roads=NAV_EDGES.map(([a,b])=>`M${NAV_NODES[a].join(' ')}L${NAV_NODES[b].join(' ')}`).join('');
     const river=Array.from({length:54},(_,index)=>{const z=-12.8+index*(26.1/53);return `${index?'L':'M'}${7.15+Math.sin(z*.28)*.55} ${z}`;}).join('');
+    $('#map-regions').innerHTML='<path class="map-ridge" d="M-23 -17  -19 -21 -15 -18 -11 -22 -6 -18 -2 -21 3 -17 8 -22 13 -18 17 -20 23 -16 23 -11 -23 -11Z"/><path class="map-island" d="M-15 -12C-7 -14 8 -13 14 -11c3 3 3 18 0 22-4 3-22 3-28 0-3-3-4-18-1-23z"/><ellipse class="map-woodland" cx="-14.4" cy="-3.2" rx="3.1" ry="4.3"/><ellipse class="map-meadow" cx="-12.2" cy="8.7" rx="2.8" ry="2"/><ellipse class="map-river-garden" cx="13.2" cy="-7.7" rx="2.8" ry="3.4"/><text class="map-region-label" x="0" y="-19.3" text-anchor="middle">PINE RIDGE</text><text class="map-region-label" x="-14.2" y="-3" text-anchor="middle">WOODLAND</text><text class="map-region-label" x="-12" y="8.8" text-anchor="middle">MEADOW</text><text class="map-region-label" x="13.2" y="-7.5" text-anchor="middle">RIVER GARDEN</text>';
     $('#map-paths').innerHTML=`<path class="map-water" d="${river}"/><path class="map-path" d="${roads}"/>`;
     DESTINATIONS.forEach((destination,index)=>{
       const group=document.createElementNS(namespace,'g');
